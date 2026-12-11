@@ -16,6 +16,7 @@ Standard library only.
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 import os
 import statistics
@@ -35,6 +36,11 @@ REPORT_PATH = ROOT / "report.md"
 API = os.environ.get(
     "CORPUS_API", "https://api.journal.openmoroccangovernment.site"
 ).rstrip("/")
+# A pinned corpus dataset (services/datasets of journal.omg.ma), read instead of paginating
+# the api when either is set: a directory published with --storage=local (its latest.json),
+# or a version served at /dataset/{version}.
+DATASET_DIR = os.environ.get("DATASET_DIR")
+DATASET_VERSION = os.environ.get("DATASET_VERSION")
 PAGE_SIZE = 100
 HTTP_TIMEOUT = 90
 HTTP_RETRIES = 4
@@ -151,12 +157,13 @@ class FetchError(Exception):
     """A corpus api request that could not be completed."""
 
 
-def get_json(url: str, retry_404: bool = False) -> dict:
-    """GET a JSON document, retrying transient failures."""
-    headers = {
-        "Accept": "application/vnd.api+json, application/json;q=0.9",
-        "User-Agent": USER_AGENT,
-    }
+def get(
+    url: str,
+    accept: str = "application/vnd.api+json, application/json;q=0.9",
+    retry_404: bool = False,
+) -> bytes:
+    """GET a document, retrying transient failures."""
+    headers = {"Accept": accept, "User-Agent": USER_AGENT}
     retryable = {429, 500, 502, 503, 504}
     if retry_404:
         retryable.add(404)
@@ -165,19 +172,24 @@ def get_json(url: str, retry_404: bool = False) -> dict:
         request = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
-                body = response.read()
-            return json.loads(body.decode("utf-8"))
+                return response.read()
         except urllib.error.HTTPError as exc:
             last = "HTTP %s %s" % (exc.code, exc.reason)
             if exc.code not in retryable:
                 raise FetchError("%s for %s" % (last, url)) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last = "%s: %s" % (type(exc).__name__, exc)
-        except json.JSONDecodeError as exc:
-            last = "invalid JSON (%s)" % exc
         if attempt + 1 < HTTP_RETRIES:
             time.sleep(1.5 * (attempt + 1))
     raise FetchError("%s for %s" % (last, url))
+
+
+def get_json(url: str, retry_404: bool = False) -> dict:
+    """GET a JSON document, retrying transient failures."""
+    try:
+        return json.loads(get(url, retry_404=retry_404).decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        raise FetchError("invalid JSON for %s (%s)" % (url, exc)) from exc
 
 
 def fetch_all(path: str, params: dict | None = None, notes: list | None = None):
@@ -267,6 +279,168 @@ def fetch_issue(issue_id: str, cache: dict, notes: list) -> dict | None:
     attributes = (data or {}).get("attributes") if isinstance(data, dict) else None
     cache[issue_id] = attributes
     return attributes
+
+
+# --------------------------------------------------------------------------
+# Dataset
+# --------------------------------------------------------------------------
+
+
+class Dataset:
+    """A pinned corpus dataset: its manifest, and the tables it carries.
+
+    The rows are the corpus database's own (services/datasets/tables.ts of
+    journal.omg.ma); the adapters below turn them back into the api shapes the
+    study reads, so the analysis is the same whichever source fed it.
+    """
+
+    def __init__(self, manifest: dict, directory: str | None):
+        self.manifest = manifest
+        self.directory = directory
+        self.version = manifest["version"]
+        self.as_of = manifest.get("asOf")
+        self._tables = {
+            entry["name"]: entry for entry in (manifest.get("tables") or [])
+        }
+        self._rows: dict = {}
+
+    def has(self, name: str) -> bool:
+        return name in self._tables
+
+    def rows(self, name: str) -> list:
+        if name in self._rows:
+            return self._rows[name]
+        entry = self._tables.get(name)
+        if entry is None:
+            self._rows[name] = []
+            return []
+        if self.directory:
+            path = os.path.join(self.directory, self.version, entry["file"])
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                rows = [json.loads(line) for line in handle if line.strip()]
+        else:
+            url = API + "/dataset/%s/%s" % (
+                urllib.parse.quote(self.version, safe=""),
+                urllib.parse.quote(entry["file"], safe=""),
+            )
+            body = get(url, accept="application/gzip")
+            rows = [
+                json.loads(line) for line in body.decode("utf-8").splitlines() if line.strip()
+            ]
+        self._rows[name] = rows
+        return rows
+
+
+def load_dataset(notes: list) -> Dataset | None:
+    """The pinned dataset, when DATASET_DIR or DATASET_VERSION names one."""
+    if DATASET_DIR:
+        path = os.path.join(DATASET_DIR, "latest.json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                manifest = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            notes.append("dataset: %s" % exc)
+            return None
+        return Dataset(manifest, DATASET_DIR)
+    if DATASET_VERSION:
+        try:
+            manifest = get_json(
+                API + "/dataset/" + urllib.parse.quote(DATASET_VERSION, safe="")
+            )
+        except FetchError as exc:
+            notes.append("dataset: %s" % exc)
+            return None
+        return Dataset(manifest, None)
+    return None
+
+
+def act_id(row: dict) -> str:
+    """An act's id, as the api spells it: language/number/position."""
+    return "%s/%s/%s" % (row.get("language"), row.get("number"), row.get("position"))
+
+
+def ref_resource(row: dict) -> dict:
+    """A Ref row as the api's ref resource: the edge, its act, its target."""
+    target = None
+    if (
+        row.get("resolvedLanguage") is not None
+        and row.get("resolvedNumber") is not None
+        and row.get("resolvedPosition") is not None
+    ):
+        target = "%s/%s/%s" % (
+            row["resolvedLanguage"],
+            row["resolvedNumber"],
+            row["resolvedPosition"],
+        )
+    relationships = {"act": {"data": {"id": act_id(row)}}}
+    if target:
+        relationships["target"] = {"data": {"id": target}}
+    return {
+        "type": "refs",
+        "id": row.get("id"),
+        "attributes": {
+            "language": row.get("language"),
+            "issue": row.get("number"),
+            "position": row.get("position"),
+            "href": row.get("href"),
+            "eId": row.get("eId"),
+            "term": row.get("term"),
+            "targetDoctype": row.get("targetDoctype"),
+            "targetNumber": row.get("targetNumber"),
+            "targetDate": row.get("targetDate"),
+            "resolved": target is not None,
+            "createdAt": row.get("createdAt"),
+        },
+        "relationships": relationships,
+    }
+
+
+def entry_attributes(row: dict) -> dict:
+    attributes = dict(row)
+    attributes["issue"] = row.get("number")
+    return attributes
+
+
+def load_dataset_corpus(dataset: Dataset, notes: list) -> dict:
+    """The corpus the study reads, assembled from a pinned dataset."""
+    refs = [ref_resource(row) for row in dataset.rows("refs")]
+    resolved = [ref for ref in refs if (ref["attributes"] or {}).get("resolved")]
+    unresolved = [ref for ref in refs if not (ref["attributes"] or {}).get("resolved")]
+    entries = {act_id(row): entry_attributes(row) for row in dataset.rows("entries")}
+    issues = {
+        "%s/%s" % (row.get("language"), row.get("number")): dict(row)
+        for row in dataset.rows("issues")
+    }
+    registry = {
+        "meta": {
+            "spine": {
+                "works": (
+                    len(dataset.rows("akn-works")) if dataset.has("akn-works") else None
+                ),
+                "expressions": (
+                    len(dataset.rows("akn-expressions"))
+                    if dataset.has("akn-expressions")
+                    else None
+                ),
+            }
+        },
+        "rows": None,
+    }
+    notes.append(
+        "dataset %s read from %s"
+        % (dataset.version, "a directory" if dataset.directory else "the api")
+    )
+    return {
+        "refs": refs,
+        "refs_total": len(resolved),
+        "refs_ok": True,
+        "unresolved_total": len(unresolved),
+        "registry": registry,
+        "entries": entries,
+        "issues": issues,
+        "as_of": to_date(dataset.as_of),
+        "corpus_version": dataset.version,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -365,7 +539,11 @@ def years(days: int | None) -> float | None:
 
 
 def load_corpus(notes: list) -> dict:
-    """Fetch the resolved citation graph and the metadata of its acts."""
+    """Read the pinned dataset when one is named, else fetch the corpus api."""
+    dataset = load_dataset(notes)
+    if dataset is not None:
+        return load_dataset_corpus(dataset, notes)
+
     refs, refs_total, refs_ok, _ = fetch_all(
         "/refs", {"filter[resolved]": "true"}, notes
     )
@@ -428,6 +606,7 @@ def load_corpus(notes: list) -> dict:
         "entries": entries,
         "issues": issues,
         "as_of": as_of,
+        "corpus_version": None,
     }
 
 
@@ -784,6 +963,7 @@ def build_summary(
         "api": API,
         "api_reachable": bool(corpus["refs"] or corpus["refs_ok"]),
         "as_of": as_of,
+        "dataset_version": corpus.get("corpus_version"),
         "refs_edges_loaded": len(edge_rows),
         "refs_edges_total_api": corpus["refs_total"],
         "refs_unresolved_total_api": corpus["unresolved_total"],
@@ -895,11 +1075,24 @@ def write_report(corpus: dict, study: dict, notes: list) -> None:
     lines.append("")
     lines.append("## Run")
     lines.append("")
-    lines.append("- Data source: `%s` (read-only)" % API)
-    lines.append(
-        "- As of: %s (the latest date observed in the corpus, not wall-clock)"
-        % (as_of.isoformat() if as_of else "unavailable")
-    )
+    if corpus.get("corpus_version"):
+        lines.append(
+            "- Data source: corpus dataset `%s` (pinned; files read %s)"
+            % (
+                corpus["corpus_version"],
+                "from the api" if DATASET_VERSION else "from a directory",
+            )
+        )
+        lines.append(
+            "- As of: %s (the pinned snapshot's cut)"
+            % (as_of.isoformat() if as_of else "unavailable")
+        )
+    else:
+        lines.append("- Data source: `%s` (read-only)" % API)
+        lines.append(
+            "- As of: %s (the latest date observed in the corpus, not wall-clock)"
+            % (as_of.isoformat() if as_of else "unavailable")
+        )
     lines.append(
         "- Resolved citation edges: %s loaded (api total %s); %s unresolved edges excluded"
         % (

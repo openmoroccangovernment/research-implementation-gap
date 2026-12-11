@@ -20,6 +20,13 @@ The corpus API defaults to production; override it for another instance:
 CORPUS_API=http://localhost:8000 python sync.py
 ```
 
+Or read a pinned corpus dataset instead of paginating the API (the dataset's manifest names its version, which the run records as `dataset_version` in `data/summary.csv` and in the report):
+
+```sh
+DATASET_VERSION=v20261211T014500Z python sync.py   # through /dataset/{version}
+DATASET_DIR=/tmp/datasets python sync.py            # a local publication (its latest.json)
+```
+
 The run is read-only against the API. It writes `data/*.csv` and `report.md` deterministically: re-running on unchanged data produces no diff. If the API is unavailable it still exits 0 with valid empty outputs and an explicit note in the report.
 
 ## Data source
