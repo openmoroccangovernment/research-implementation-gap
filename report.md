@@ -4,7 +4,7 @@ Which Moroccan laws still wait for the implementing texts (decrees, orders) that
 
 ## Run
 
-- Data source: corpus dataset `v20261211T005423Z` (pinned; files read from a directory)
+- Data source: corpus dataset `v20261211T013927Z` (pinned; files read from a directory)
 - As of: 2026-12-11 (the pinned snapshot's cut)
 - Resolved citation edges: 47 loaded (api total 47); 2,797 unresolved edges excluded
 - Laws cited (resolved targets): 3, 3 dated; 3 with an implementing citation; 0 still waiting candidates
@@ -38,7 +38,7 @@ Not answerable in this run: too few dated laws per decade to compare cohorts. Th
 
 ## Data availability
 
-- dataset v20261211T005423Z read from a directory
+- dataset v20261211T013927Z read from a directory
 
 Entries were joined per act id (not by paginating all 200k+ index entries); issue dates were fetched only as a fallback when an entry had no date.
 

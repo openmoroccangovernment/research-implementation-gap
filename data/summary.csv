@@ -2,11 +2,11 @@ metric,value
 api,https://api.journal.openmoroccangovernment.site
 api_reachable,true
 as_of,2026-12-11
-dataset_version,v20261211T005423Z
+dataset_version,v20261211T013927Z
 date_conflict_laws,0
 delay_negative,0
 delay_observations,3
-entries_joined,224861
+entries_joined,227332
 issues_joined,12744
 laws_cited,3
 laws_dated,3
