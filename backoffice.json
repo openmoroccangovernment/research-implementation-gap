@@ -1,0 +1,13 @@
+{
+  "data": {
+    "type": "research-projects",
+    "attributes": {
+      "title": "Implementation Gap Observatory",
+      "description": "Which Moroccan laws still wait for the implementing texts (décrets, arrêtés) that make them applicable, for how long, and whether the situation is improving.",
+      "url": "https://github.com/openmoroccangovernment/research-implementation-gap",
+      "body": "### Question\n\nWhich Moroccan laws still wait for the implementing texts (décrets, arrêtés) that make them applicable, for how long, and is the situation improving?\n\n### Method\n\nA citation-based proxy over the resolved citation graph of the journal.omg.ma corpus:\n\n- **Laws** are cited works whose docType is `loi`, `loi-organique`, `dahir`, `code`, `constitution` or `ordonnance`, grouped by docType + normalized number.\n- **Implementing acts** are citing acts whose index entry type folds to `décret`, `arrêté`, `dahir` or `décision`.\n- For each law: implementing citations, date of the first one, delay from the law's own date, and a **still waiting (candidate)** flag when there is no implementing citation and the law is at least 3 years old.\n- Distributions (median, p90) by decade of the law and by first implementing act type, the oldest waiting laws, and a 3-year cohort share for the improvement question.\n\nA citation is not proof of implementation, and the absence of a citation is not proof of absence.\n\n### Data\n\nLive read-only corpus API at `https://api.journal.openmoroccangovernment.site`: `/refs` (resolved edges), `/entries` metadata per act, `/issues` date fallback, `/registry/counts` for scale. The corpus pipeline is still running, so data may be partial and grows between runs.\n\n### Outputs\n\n`data/*.csv` (laws, edges, implementing acts, delay distributions, oldest waiting, summary) and `report.md`, regenerated deterministically by `sync.py` (Python 3.12, standard library only). A GitHub Actions workflow syncs daily and commits only when the outputs change.\n\n### Partners\n\nUniversity constitutional-law departments (Rabat, Casablanca, Marrakech) and parliamentary monitoring NGOs.\n\n### Limits\n\nResolved edges only; a law never cited at all never enters the graph, so the waiting list is a lower bound. Citation is not implementation. Index dates and coarse act types propagate their errors; Arabic and French editions are counted separately; delays measure first citation, not entry into force.",
+      "active": true,
+      "position": 1
+    }
+  }
+}

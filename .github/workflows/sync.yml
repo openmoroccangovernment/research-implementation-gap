@@ -1,0 +1,40 @@
+name: sync
+
+on:
+  schedule:
+    # Off-peak daily run (03:23 UTC).
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  # Never let two syncs write the same branch at once.
+  group: sync-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sync corpus
+        env:
+          CORPUS_API: https://api.journal.openmoroccangovernment.site
+        run: python sync.py
+      - name: Commit changed outputs
+        run: |
+          if [ -z "$(git status --porcelain data report.md)" ]; then
+            echo "No changes in data/ or report.md."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data report.md
+          git commit -m "chore: sync implementation-gap outputs"
+          git push
