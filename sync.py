@@ -303,9 +303,17 @@ class Dataset:
             entry["name"]: entry for entry in (manifest.get("tables") or [])
         }
         self._rows: dict = {}
+        self.missing: set = set()
 
     def has(self, name: str) -> bool:
         return name in self._tables
+
+    def count(self, name: str) -> int | None:
+        """The table's rows, or None when the manifest does not carry it (or a local mirror lacks its file)."""
+        if not self.has(name):
+            return None
+        rows = self.rows(name)
+        return None if name in self.missing else len(rows)
 
     def rows(self, name: str) -> list:
         if name in self._rows:
@@ -316,6 +324,11 @@ class Dataset:
             return []
         if self.directory:
             path = os.path.join(self.directory, self.version, entry["file"])
+            if not os.path.exists(path):
+                # A partial local mirror: the manifest lists the table, the disk does not have it.
+                self.missing.add(name)
+                self._rows[name] = []
+                return []
             with gzip.open(path, "rt", encoding="utf-8") as handle:
                 rows = [json.loads(line) for line in handle if line.strip()]
         else:
@@ -414,14 +427,8 @@ def load_dataset_corpus(dataset: Dataset, notes: list) -> dict:
     registry = {
         "meta": {
             "spine": {
-                "works": (
-                    len(dataset.rows("akn-works")) if dataset.has("akn-works") else None
-                ),
-                "expressions": (
-                    len(dataset.rows("akn-expressions"))
-                    if dataset.has("akn-expressions")
-                    else None
-                ),
+                "works": dataset.count("akn-works"),
+                "expressions": dataset.count("akn-expressions"),
             }
         },
         "rows": None,
